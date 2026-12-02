@@ -5,11 +5,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>AulaQR</title>
-  <meta name="description" content="AulaQR: Escaneo QR para control de asistencia con tu celular.">
+  <meta name="description" content="AulaQR: Escaneo QR para control de asistencia escolar con tu celular.">
   <meta http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self';">
   <meta property="og:title" content="AulaQR — Pase de Lista Offline">
-  <meta property="og:description" content="Escaneo QR con cámara trasera, generación de QR en PDF y reportes en Excel 100% offline para maestros.">
+  <meta property="og:description" content="AulaQR: Escaneo QR para control de asistencia escolar con tu celular.">
   <meta property="og:type" content="website">
   <meta name="theme-color" content="#f4f6fb" id="meta-theme-color">
 
@@ -166,10 +166,25 @@
 
       <!-- SECTION 3: REPORTS & ATTENDANCE TABLE -->
       <section id="view-reports" class="view-section" aria-labelledby="tab-reports">
-        <div class="card attendance-card">
+        <!-- Synced Group & Date Selector -->
+        <div class="card controls-card">
+          <div class="controls-grid">
+            <div class="field-group">
+              <label for="reports-group-select">Grupo</label>
+              <select id="reports-group-select" aria-label="Seleccionar grupo para reportes"></select>
+            </div>
+            <div class="field-group">
+              <label for="reports-date-input">Fecha del reporte</label>
+              <input type="date" id="reports-date-input" aria-label="Fecha del reporte">
+            </div>
+          </div>
+        </div>
+
+        <!-- Summary & Excel Export Card -->
+        <div class="card attendance-summary-card">
           <div class="card-header">
             <div>
-              <h2>Reportes y Asistencias</h2>
+              <h2>Resumen del día</h2>
               <p id="reports-context" class="reports-context">Sin grupo seleccionado</p>
             </div>
             <button type="button" id="btn-export-excel" class="btn btn-excel">
@@ -200,17 +215,8 @@
             <div class="kpi-progress-fill" id="kpi-progress-bar"></div>
           </div>
 
-          <!-- Filter Controls -->
-          <div class="table-toolbar">
-            <div class="filter-pills" role="group" aria-label="Filtrar asistencias">
-              <button type="button" class="pill-btn active" data-filter="all">Todos</button>
-              <button type="button" class="pill-btn" data-filter="present">Asistieron</button>
-              <button type="button" class="pill-btn" data-filter="absent">Faltaron</button>
-            </div>
-          </div>
-
           <!-- Optional Date-Range Excel Export -->
-          <details class="optional-panel">
+          <details class="optional-panel reports-range-panel">
             <summary>Reporte Excel por rango de fechas / mes</summary>
             <div class="optional-panel-body">
               <div class="range-grid">
@@ -229,15 +235,43 @@
             </div>
           </details>
 
+          <div id="reports-feedback" class="scan-feedback hidden" role="status" aria-live="polite"></div>
+        </div>
+
+        <!-- Attendance List Card -->
+        <div class="card attendance-card">
+          <div class="card-header">
+            <h2>Lista de Asistencia</h2>
+            <span class="table-tip-inline">Toca el estado para editar</span>
+          </div>
+
+          <!-- Search + 3-Column Segmented Filter -->
+          <div class="reports-controls-stack">
+            <div class="field-group">
+              <input
+                type="search"
+                id="reports-search-input"
+                placeholder="Buscar por # o nombre..."
+                aria-label="Buscar alumno por número o nombre"
+                autocomplete="off"
+              >
+            </div>
+            <div class="filter-pills" role="group" aria-label="Filtrar asistencias">
+              <button type="button" class="pill-btn active" data-filter="all">Todos</button>
+              <button type="button" class="pill-btn" data-filter="present">Asistieron</button>
+              <button type="button" class="pill-btn" data-filter="absent">Faltaron</button>
+            </div>
+          </div>
+
           <!-- Attendance Table -->
           <div class="table-wrapper">
             <table class="attendance-table">
               <thead>
                 <tr>
                   <th>#</th>
-                  <th>Alumno / Código</th>
+                  <th>Alumno</th>
                   <th>Estado</th>
-                  <th>Hora</th>
+                  <th class="col-time">Hora</th>
                 </tr>
               </thead>
               <tbody id="attendance-tbody">
@@ -247,7 +281,6 @@
               </tbody>
             </table>
           </div>
-          <p class="table-tip">Toca el estado de un alumno para marcar o desmarcar manualmente.</p>
         </div>
       </section>
 
@@ -267,12 +300,8 @@
               </label>
             </div>
             <div class="settings-row">
-              <span class="settings-key">Aplicación</span>
-              <span class="settings-val">AulaQR</span>
-            </div>
-            <div class="settings-row">
               <span class="settings-key">Versión</span>
-              <span class="settings-val">1.0.0</span>
+              <span class="settings-val">1.1.0</span>
             </div>
             <div class="settings-row">
               <span class="settings-key">Grupos guardados</span>
@@ -422,6 +451,32 @@
       <button type="button" id="btn-dismiss-install" class="btn btn-secondary btn-full">
         Ahora no
       </button>
+    </div>
+  </div>
+
+  <!-- Add New Student Modal -->
+  <div id="add-student-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="add-student-title">
+    <div class="card modal-card">
+      <div class="card-header">
+        <h2 id="add-student-title">Nuevo alumno</h2>
+        <button type="button" id="btn-close-add-student" class="btn btn-ghost-danger btn-sm" aria-label="Cerrar">
+          Cerrar
+        </button>
+      </div>
+      <p id="add-student-subtitle" class="modal-subtitle"></p>
+      <div class="field-group">
+        <label for="add-student-name">Nombre del alumno (opcional)</label>
+        <input type="text" id="add-student-name" placeholder="Ej. Sofía Hernández" maxlength="60" autocomplete="off">
+      </div>
+      <div class="modal-stack">
+        <button type="button" id="btn-add-student-pdf" class="btn btn-pdf btn-full">
+          Agregar y descargar QR (PDF)
+        </button>
+        <button type="button" id="btn-add-student-only" class="btn btn-secondary btn-full">
+          Solo agregar a la lista
+        </button>
+      </div>
     </div>
   </div>
 

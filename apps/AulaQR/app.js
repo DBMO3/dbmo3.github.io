@@ -9,7 +9,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.1.0';
   const STORAGE_KEY_GROUPS = 'pase_lista_groups_v1';
   const STORAGE_KEY_ATTENDANCE = 'pase_lista_attendance_v1';
   const STORAGE_KEY_THEME = 'pase_lista_theme_v1';
@@ -159,6 +159,25 @@
     return null;
   }
 
+  /**
+   * Increments a group's range by +1 for a newly enrolled student and sets optional name.
+   * @param {Group} group
+   * @param {string} [optionalName]
+   * @returns {{ newNum: number, group: Group }}
+   */
+  function addStudentToGroupObj(group, optionalName = '') {
+    const newNum = group.end + 1;
+    group.end = newNum;
+    if (!group.names || typeof group.names !== 'object') {
+      group.names = {};
+    }
+    const clean = typeof optionalName === 'string' ? optionalName.trim().slice(0, 60) : '';
+    if (clean) {
+      group.names[String(newNum)] = clean;
+    }
+    return { newNum, group };
+  }
+
   // Export pure helpers when loaded in Node.js for unit tests
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
@@ -168,7 +187,8 @@
       parseNamesTextarea,
       getStudentLabel,
       getDateRangeList,
-      detectInstallPlatform
+      detectInstallPlatform,
+      addStudentToGroupObj
     };
   }
 
@@ -189,6 +209,7 @@
     activeGroupId: '',
     activeDate: getTodayISO(),
     filter: 'all',
+    searchQuery: '',
     cameraActive: false,
     /** @type {MediaStream | null} */
     mediaStream: null,
@@ -212,6 +233,9 @@
     // Scanner & Attendance
     scanGroupSelect: document.getElementById('scan-group-select'),
     scanDateInput: document.getElementById('scan-date-input'),
+    reportsGroupSelect: document.getElementById('reports-group-select'),
+    reportsDateInput: document.getElementById('reports-date-input'),
+    reportsSearchInput: document.getElementById('reports-search-input'),
     noGroupsHint: document.getElementById('no-groups-hint'),
     scannerVideo: document.getElementById('scanner-video'),
     scannerViewport: document.getElementById('scanner-viewport'),
@@ -226,6 +250,7 @@
     kpiRate: document.getElementById('kpi-rate'),
     kpiProgressBar: document.getElementById('kpi-progress-bar'),
     reportsContext: document.getElementById('reports-context'),
+    reportsFeedback: document.getElementById('reports-feedback'),
     filterPills: document.querySelectorAll('.pill-btn'),
     btnExportExcel: document.getElementById('btn-export-excel'),
     exportRangeStart: document.getElementById('export-range-start'),
@@ -265,7 +290,15 @@
     installAndroidBody: document.getElementById('install-android-body'),
     installIosBody: document.getElementById('install-ios-body'),
     btnInstallAndroid: document.getElementById('btn-install-android'),
-    btnDismissInstall: document.getElementById('btn-dismiss-install')
+    btnDismissInstall: document.getElementById('btn-dismiss-install'),
+
+    // Add Student Modal
+    addStudentModal: document.getElementById('add-student-modal'),
+    addStudentSubtitle: document.getElementById('add-student-subtitle'),
+    addStudentName: document.getElementById('add-student-name'),
+    btnCloseAddStudent: document.getElementById('btn-close-add-student'),
+    btnAddStudentPdf: document.getElementById('btn-add-student-pdf'),
+    btnAddStudentOnly: document.getElementById('btn-add-student-only')
   };
 
   /* -------------------------------------------------------------------------- */
@@ -560,7 +593,7 @@
     }
 
     if (typeof window.jsQR !== 'function') {
-      showFeedback(dom.scanFeedback, 'La librería de escaneo QR aún no cargó.', 'error');
+      showFeedback(dom.scanFeedback, 'Escaneo QR aún no cargó.', 'error');
       return;
     }
 
@@ -750,25 +783,30 @@
   }
 
   function renderGroupSelector() {
-    dom.scanGroupSelect.innerHTML = '';
+    const selects = [dom.scanGroupSelect, dom.reportsGroupSelect].filter(Boolean);
+    selects.forEach((sel) => {
+      sel.innerHTML = '';
+      if (state.groups.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'Sin grupos';
+        sel.appendChild(opt);
+        return;
+      }
+      state.groups.forEach((group) => {
+        const opt = document.createElement('option');
+        opt.value = group.id;
+        opt.textContent = `${group.name} (${group.start}–${group.end})`;
+        if (group.id === state.activeGroupId) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    });
 
     if (state.groups.length === 0) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = 'Sin grupos';
-      dom.scanGroupSelect.appendChild(opt);
       dom.noGroupsHint.classList.remove('hidden');
-      return;
+    } else {
+      dom.noGroupsHint.classList.add('hidden');
     }
-
-    dom.noGroupsHint.classList.add('hidden');
-    state.groups.forEach((group) => {
-      const opt = document.createElement('option');
-      opt.value = group.id;
-      opt.textContent = `${group.name} (${group.start}–${group.end})`;
-      if (group.id === state.activeGroupId) opt.selected = true;
-      dom.scanGroupSelect.appendChild(opt);
-    });
   }
 
   function getAttendanceRows() {
@@ -827,9 +865,15 @@
       return;
     }
 
+    const query = state.searchQuery.trim().toLowerCase();
     const filtered = rows.filter((row) => {
-      if (state.filter === 'present') return row.present;
-      if (state.filter === 'absent') return !row.present;
+      if (state.filter === 'present' && !row.present) return false;
+      if (state.filter === 'absent' && row.present) return false;
+      if (query) {
+        const matchNum = String(row.num).includes(query);
+        const matchLabel = row.label.toLowerCase().includes(query);
+        if (!matchNum && !matchLabel) return false;
+      }
       return true;
     });
 
@@ -838,7 +882,7 @@
       const td = document.createElement('td');
       td.colSpan = 4;
       td.className = 'empty-cell';
-      td.textContent = 'No hay registros con este filtro.';
+      td.textContent = 'No hay alumnos que coincidan con la búsqueda o filtro.';
       tr.appendChild(td);
       dom.attendanceTbody.appendChild(tr);
       return;
@@ -849,10 +893,19 @@
       const tr = document.createElement('tr');
 
       const tdNum = document.createElement('td');
-      tdNum.textContent = String(row.num);
+      const numBadge = document.createElement('span');
+      numBadge.className = 'row-num-badge';
+      numBadge.textContent = String(row.num);
+      tdNum.appendChild(numBadge);
 
       const tdLabel = document.createElement('td');
-      tdLabel.textContent = row.label;
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'row-student-name';
+      nameSpan.textContent = row.label;
+      const mobileTimeSpan = document.createElement('span');
+      mobileTimeSpan.className = 'row-time-mobile';
+      mobileTimeSpan.textContent = row.present ? `Hora: ${row.time}` : 'Sin registro';
+      tdLabel.append(nameSpan, mobileTimeSpan);
 
       const tdStatus = document.createElement('td');
       const btn = document.createElement('button');
@@ -864,6 +917,7 @@
       tdStatus.appendChild(btn);
 
       const tdTime = document.createElement('td');
+      tdTime.className = 'col-time';
       tdTime.textContent = row.time;
 
       tr.append(tdNum, tdLabel, tdStatus, tdTime);
@@ -901,27 +955,82 @@
   /* Excel Export ONLY (.xlsx via SheetJS) — Daily & Date Range                 */
   /* -------------------------------------------------------------------------- */
 
+  /**
+   * Formats YYYY-MM-DD as a compact readable column header (e.g. "Mar 01/12").
+   * @param {string} dateISO
+   * @returns {string}
+   */
+  function formatShortDateHeader(dateISO) {
+    const dt = new Date(`${dateISO}T00:00:00`);
+    if (Number.isNaN(dt.getTime())) return dateISO;
+    const days = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+    const dayName = days[dt.getDay()];
+    const [, m, d] = dateISO.split('-');
+    return `${dayName} ${d}/${m}`;
+  }
+
   function exportAttendanceToExcel() {
     const group = getActiveGroup();
     if (!group) return;
 
+    const feedbackEl = dom.reportsFeedback || dom.scanFeedback;
     if (typeof window.XLSX === 'undefined') {
-      showFeedback(dom.scanFeedback, 'La librería de Excel aún no está disponible.', 'error');
+      showFeedback(feedbackEl, 'La librería de Excel aún no está disponible.', 'error');
       return;
     }
 
     const rows = getAttendanceRows();
     const presentCount = rows.filter((r) => r.present).length;
     const absentCount = rows.length - presentCount;
+    const rate = rows.length > 0 ? Math.round((presentCount / rows.length) * 100) : 0;
 
-    const sheetData = rows.map((row) => ({
-      'Grupo': group.name,
-      'Fecha': state.activeDate,
-      'No. Lista': row.num,
-      'Alumno / Código': row.label,
-      'Estado': row.present ? 'Asistió' : 'No asistió',
-      'Hora de registro': row.present ? row.time : ''
-    }));
+    const aoa = [
+      ['AulaQR — Reporte Diario de Asistencia'],
+      [`Grupo: ${group.name}`, `Fecha: ${state.activeDate}`, `Generado: ${getNowTime()}`],
+      [`Total: ${rows.length}`, `Asistieron: ${presentCount}`, `Faltaron: ${absentCount}`, `Asistencia: ${rate}%`],
+      [],
+      ['No. Lista', 'Alumno / Nombre', 'Código QR', 'Estado', 'Hora de registro']
+    ];
+
+    let maxNameLen = 18;
+    rows.forEach((row) => {
+      if (row.label.length > maxNameLen) maxNameLen = row.label.length;
+      aoa.push([
+        row.num,
+        row.label,
+        `${group.name}-${row.num}`,
+        row.present ? 'Asistió' : 'Falta',
+        row.present ? row.time : '—'
+      ]);
+    });
+
+    const headerRowIdx = 4; // 0-based (Excel row 5)
+    const firstDataRow = 6; // 1-based Excel row
+    const lastDataRow = firstDataRow + rows.length - 1;
+    aoa.push([]);
+    aoa.push([
+      'Totales',
+      `${rows.length} alumnos`,
+      '',
+      { f: `COUNTIF(D${firstDataRow}:D${lastDataRow},"Asistió")&" Asistieron / "&COUNTIF(D${firstDataRow}:D${lastDataRow},"Falta")&" Faltaron"` },
+      `${rate}%`
+    ]);
+
+    const wb = window.XLSX.utils.book_new();
+    const wsList = window.XLSX.utils.aoa_to_sheet(aoa);
+    wsList['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }
+    ];
+    wsList['!autofilter'] = {
+      ref: `A${headerRowIdx + 1}:E${lastDataRow}`
+    };
+    wsList['!cols'] = [
+      { wch: 11 },
+      { wch: Math.min(maxNameLen + 4, 42) },
+      { wch: 14 },
+      { wch: 24 },
+      { wch: 16 }
+    ];
 
     const summaryData = [
       { 'Concepto': 'Grupo', 'Valor': group.name },
@@ -929,23 +1038,8 @@
       { 'Concepto': 'Total de alumnos', 'Valor': rows.length },
       { 'Concepto': 'Asistieron', 'Valor': presentCount },
       { 'Concepto': 'Faltaron', 'Valor': absentCount },
-      {
-        'Concepto': 'Porcentaje de asistencia',
-        'Valor': rows.length > 0 ? `${Math.round((presentCount / rows.length) * 100)}%` : '0%'
-      }
+      { 'Concepto': 'Porcentaje de asistencia', 'Valor': `${rate}%` }
     ];
-
-    const wb = window.XLSX.utils.book_new();
-    const wsList = window.XLSX.utils.json_to_sheet(sheetData);
-    wsList['!cols'] = [
-      { wch: 14 },
-      { wch: 12 },
-      { wch: 10 },
-      { wch: 24 },
-      { wch: 14 },
-      { wch: 16 }
-    ];
-
     const wsSummary = window.XLSX.utils.json_to_sheet(summaryData);
     wsSummary['!cols'] = [{ wch: 26 }, { wch: 18 }];
 
@@ -954,15 +1048,16 @@
 
     const fileName = `Asistencia_${sanitizeFilename(group.name)}_${state.activeDate}.xlsx`;
     window.XLSX.writeFile(wb, fileName);
-    showFeedback(dom.scanFeedback, `Excel exportado: ${fileName}`, 'success');
+    showFeedback(feedbackEl, `Excel exportado: ${fileName}`, 'success');
   }
 
   function exportRangeToExcel() {
     const group = getActiveGroup();
     if (!group) return;
 
+    const feedbackEl = dom.reportsFeedback || dom.scanFeedback;
     if (typeof window.XLSX === 'undefined') {
-      showFeedback(dom.scanFeedback, 'La librería de Excel aún no está disponible.', 'error');
+      showFeedback(feedbackEl, 'La librería de Excel aún no está disponible.', 'error');
       return;
     }
 
@@ -971,64 +1066,96 @@
     const dates = getDateRangeList(startISO, endISO);
 
     if (dates.length === 0) {
-      showFeedback(dom.scanFeedback, 'Selecciona un rango de fechas válido (Desde <= Hasta).', 'error');
+      showFeedback(feedbackEl, 'Selecciona un rango de fechas válido (Desde <= Hasta).', 'error');
       return;
     }
 
     if (dates.length > MAX_RANGE_DAYS) {
-      showFeedback(dom.scanFeedback, `El rango máximo por reporte es de ${MAX_RANGE_DAYS} días.`, 'error');
+      showFeedback(feedbackEl, `El rango máximo por reporte es de ${MAX_RANGE_DAYS} días.`, 'error');
       return;
     }
 
     const groupAttendance = state.attendance[group.id] || {};
-    const matrixData = [];
+    const totalStudents = group.end - group.start + 1;
+    const dateHeaders = dates.map(formatShortDateHeader);
+    const tableHeaders = ['No. Lista', 'Alumno / Nombre', ...dateHeaders, 'Asistencias', 'Faltas', '% Asistencia'];
+
+    const aoa = [
+      ['AulaQR — Reporte de Asistencia por Rango'],
+      [`Grupo: ${group.name}`, `Periodo: ${startISO} al ${endISO}`, `Días: ${dates.length}`, `Alumnos: ${totalStudents}`],
+      [],
+      tableHeaders
+    ];
+
+    const headerRow1Based = 4;
+    const firstDataRow = 5;
+    const lastDataRow = firstDataRow + totalStudents - 1;
+    const firstDateColLetter = window.XLSX.utils.encode_col(2);
+    const lastDateColLetter = window.XLSX.utils.encode_col(2 + dates.length - 1);
+
+    let maxNameLen = 18;
     let totalPresentMarks = 0;
 
     for (let num = group.start; num <= group.end; num++) {
-      const rowObj = {
-        'No. Lista': num,
-        'Alumno / Código': getStudentLabel(group, num)
-      };
+      const excelRowNum = firstDataRow + (num - group.start);
+      const label = getStudentLabel(group, num);
+      if (label.length > maxNameLen) maxNameLen = label.length;
 
-      let studentPresent = 0;
-      dates.forEach((dateKey) => {
+      const dateValues = dates.map((dateKey) => {
         const entry = groupAttendance[dateKey]?.[String(num)];
         const isPresent = Boolean(entry && entry.present);
-        rowObj[dateKey] = isPresent ? 'Asistió' : 'Falta';
-        if (isPresent) studentPresent += 1;
+        if (isPresent) totalPresentMarks += 1;
+        return isPresent ? 'Asistió' : 'Falta';
       });
 
-      const studentAbsent = dates.length - studentPresent;
-      totalPresentMarks += studentPresent;
-      rowObj['Total Asistencias'] = studentPresent;
-      rowObj['Total Faltas'] = studentAbsent;
-      rowObj['% Asistencia'] = `${Math.round((studentPresent / dates.length) * 100)}%`;
-      matrixData.push(rowObj);
+      const dateRangeRef = `${firstDateColLetter}${excelRowNum}:${lastDateColLetter}${excelRowNum}`;
+      const presentColLetter = window.XLSX.utils.encode_col(2 + dates.length);
+      const absentColLetter = window.XLSX.utils.encode_col(2 + dates.length + 1);
+
+      aoa.push([
+        num,
+        label,
+        ...dateValues,
+        { f: `COUNTIF(${dateRangeRef},"Asistió")` },
+        { f: `COUNTIF(${dateRangeRef},"Falta")` },
+        { f: `IF((${presentColLetter}${excelRowNum}+${absentColLetter}${excelRowNum})>0,ROUND(${presentColLetter}${excelRowNum}/(${presentColLetter}${excelRowNum}+${absentColLetter}${excelRowNum})*100,0)&"%","0%")` }
+      ]);
     }
 
-    const totalStudents = group.end - group.start + 1;
+    // Daily totals footer row
+    const footerRow = ['Total Asistieron', ''];
+    for (let dIdx = 0; dIdx < dates.length; dIdx++) {
+      const colLetter = window.XLSX.utils.encode_col(2 + dIdx);
+      footerRow.push({ f: `COUNTIF(${colLetter}${firstDataRow}:${colLetter}${lastDataRow},"Asistió")` });
+    }
     const totalPossible = totalStudents * dates.length;
+    const avgRate = totalPossible > 0 ? Math.round((totalPresentMarks / totalPossible) * 100) : 0;
+    footerRow.push(totalPresentMarks, totalPossible - totalPresentMarks, `${avgRate}%`);
+    aoa.push(footerRow);
+
     const summaryData = [
       { 'Concepto': 'Grupo', 'Valor': group.name },
       { 'Concepto': 'Desde', 'Valor': startISO },
       { 'Concepto': 'Hasta', 'Valor': endISO },
       { 'Concepto': 'Días incluidos', 'Valor': dates.length },
       { 'Concepto': 'Total de alumnos', 'Valor': totalStudents },
-      {
-        'Concepto': 'Asistencia promedio del periodo',
-        'Valor': totalPossible > 0 ? `${Math.round((totalPresentMarks / totalPossible) * 100)}%` : '0%'
-      }
+      { 'Concepto': 'Asistencia promedio del periodo', 'Valor': `${avgRate}%` }
     ];
 
     const wb = window.XLSX.utils.book_new();
-    const wsMatrix = window.XLSX.utils.json_to_sheet(matrixData);
+    const wsMatrix = window.XLSX.utils.aoa_to_sheet(aoa);
+    const totalCols = tableHeaders.length;
+    wsMatrix['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: Math.min(totalCols - 1, 5) } }];
+    wsMatrix['!autofilter'] = {
+      ref: `A${headerRow1Based}:${window.XLSX.utils.encode_col(totalCols - 1)}${lastDataRow}`
+    };
     wsMatrix['!cols'] = [
       { wch: 10 },
-      { wch: 24 },
-      ...dates.map(() => ({ wch: 12 })),
-      { wch: 16 },
-      { wch: 14 },
-      { wch: 14 }
+      { wch: Math.min(maxNameLen + 4, 42) },
+      ...dates.map(() => ({ wch: 11 })),
+      { wch: 13 },
+      { wch: 11 },
+      { wch: 13 }
     ];
 
     const wsSummary = window.XLSX.utils.json_to_sheet(summaryData);
@@ -1039,7 +1166,7 @@
 
     const fileName = `Reporte_${sanitizeFilename(group.name)}_${startISO}_a_${endISO}.xlsx`;
     window.XLSX.writeFile(wb, fileName);
-    showFeedback(dom.scanFeedback, `Reporte Excel exportado: ${fileName}`, 'success');
+    showFeedback(feedbackEl, `Reporte Excel exportado: ${fileName}`, 'success');
   }
 
   /* -------------------------------------------------------------------------- */
@@ -1265,6 +1392,58 @@
     showFeedback(dom.genFeedback, `PDF guardado: ${fileName}`, 'success');
   }
 
+  /**
+   * Exports a single QR card PDF for a newly added student.
+   * @param {Group} group
+   * @param {number} num
+   */
+  function exportSingleQrToPdf(group, num) {
+    if (!window.jspdf || typeof window.jspdf.jsPDF !== 'function' || typeof window.qrcode !== 'function') {
+      showFeedback(dom.genFeedback, 'Las librerías QR/PDF no están disponibles.', 'error');
+      return;
+    }
+
+    const payload = `PASE|${group.name}|${num}`;
+    const dataUrl = createQrDataUrl(payload, 320);
+    const customName = (group.names && group.names[String(num)]) || '';
+
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
+    const cardW = 60;
+    const cardH = 68;
+    const x = 14;
+    const y = 20;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`AulaQR — Nuevo alumno (${group.name})`, x, 13);
+
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(x, y, cardW, cardH, 2.5, 2.5);
+
+    const qrSize = 48;
+    const qrX = x + (cardW - qrSize) / 2;
+    const qrY = y + 4;
+    doc.addImage(dataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`#${num}`, x + cardW / 2, qrY + qrSize + 5.5, { align: 'center' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(customName ? customName.slice(0, 24) : `Grupo ${group.name}`, x + cardW / 2, qrY + qrSize + 10.5, {
+      align: 'center'
+    });
+
+    const fileName = `QR_${sanitizeFilename(group.name)}_${num}.pdf`;
+    doc.save(fileName);
+  }
+
   function openNamesModal(groupId) {
     const group = state.groups.find((g) => g.id === groupId);
     if (!group) return;
@@ -1323,24 +1502,50 @@
       const item = document.createElement('div');
       item.className = 'saved-group-item';
 
+      const header = document.createElement('div');
+      header.className = 'saved-group-header';
+
       const info = document.createElement('div');
       info.className = 'saved-group-info';
       const strong = document.createElement('strong');
       strong.textContent = group.name;
-      const span = document.createElement('span');
+
+      const meta = document.createElement('div');
+      meta.className = 'saved-group-meta';
+
+      const totalCount = group.end - group.start + 1;
+      const chipRange = document.createElement('span');
+      chipRange.className = 'saved-group-chip';
+      chipRange.textContent = `${totalCount} alumnos · #${group.start}–${group.end}`;
+      meta.appendChild(chipRange);
+
       const namedCount = group.names ? Object.keys(group.names).length : 0;
-      span.textContent =
-        namedCount > 0
-          ? `Rango: ${group.start} al ${group.end} · ${namedCount} nombres`
-          : `Rango: ${group.start} al ${group.end}`;
-      info.append(strong, span);
+      if (namedCount > 0) {
+        const chipNames = document.createElement('span');
+        chipNames.className = 'saved-group-chip';
+        chipNames.textContent = `${namedCount} nombres`;
+        meta.appendChild(chipNames);
+      }
+
+      info.append(strong, meta);
+
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'btn-icon-danger';
+      btnDel.setAttribute('aria-label', `Eliminar grupo ${group.name}`);
+      btnDel.title = `Eliminar ${group.name}`;
+      btnDel.innerHTML =
+        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+      btnDel.addEventListener('click', () => deleteGroup(group.id));
+
+      header.append(info, btnDel);
 
       const actions = document.createElement('div');
       actions.className = 'saved-group-actions';
 
       const btnUse = document.createElement('button');
       btnUse.type = 'button';
-      btnUse.className = 'btn btn-primary btn-sm';
+      btnUse.className = 'btn btn-primary btn-sm saved-group-primary';
       btnUse.textContent = 'Pasar lista';
       btnUse.addEventListener('click', () => {
         state.activeGroupId = group.id;
@@ -1349,24 +1554,69 @@
         switchView('view-scan');
       });
 
+      const btnAddStudent = document.createElement('button');
+      btnAddStudent.type = 'button';
+      btnAddStudent.className = 'btn btn-secondary btn-sm';
+      btnAddStudent.textContent = '+ Alumno';
+      btnAddStudent.addEventListener('click', () => openAddStudentModal(group.id));
+
       const btnNames = document.createElement('button');
       btnNames.type = 'button';
       btnNames.className = 'btn btn-secondary btn-sm';
       btnNames.textContent = 'Nombres';
       btnNames.addEventListener('click', () => openNamesModal(group.id));
 
-      const btnDel = document.createElement('button');
-      btnDel.type = 'button';
-      btnDel.className = 'btn btn-ghost-danger btn-sm';
-      btnDel.textContent = 'Eliminar';
-      btnDel.addEventListener('click', () => deleteGroup(group.id));
-
-      actions.append(btnUse, btnNames, btnDel);
-      item.append(info, actions);
+      actions.append(btnUse, btnAddStudent, btnNames);
+      item.append(header, actions);
       fragment.appendChild(item);
     });
 
     dom.savedGroupsList.appendChild(fragment);
+  }
+
+  function openAddStudentModal(groupId) {
+    const group = state.groups.find((g) => g.id === groupId);
+    if (!group || !dom.addStudentModal) return;
+
+    state.editingGroupId = group.id;
+    const nextNum = group.end + 1;
+    dom.addStudentSubtitle.textContent = `Se agregará el número #${nextNum} al grupo "${group.name}".`;
+    dom.addStudentName.value = '';
+    dom.addStudentModal.classList.remove('hidden');
+    dom.addStudentName.focus();
+  }
+
+  function closeAddStudentModal() {
+    state.editingGroupId = '';
+    if (dom.addStudentModal) dom.addStudentModal.classList.add('hidden');
+  }
+
+  function confirmAddStudent(downloadPdf) {
+    const group = state.groups.find((g) => g.id === state.editingGroupId);
+    if (!group) return;
+
+    const { newNum } = addStudentToGroupObj(group, dom.addStudentName.value);
+    saveGroups();
+    renderGroupSelector();
+    renderAttendanceTable();
+    renderSavedGroups();
+
+    if (state.generatedBatch && state.generatedBatch.groupName === group.name) {
+      state.generatedBatch = buildBatchForGroup(group);
+      renderQrPreview();
+    }
+
+    closeAddStudentModal();
+
+    if (downloadPdf) {
+      exportSingleQrToPdf(group, newNum);
+    }
+
+    showFeedback(
+      dom.genFeedback,
+      `Alumno #${newNum} agregado al grupo "${group.name}"${downloadPdf ? ' y QR descargado en PDF' : ''}.`,
+      'success'
+    );
   }
 
   function deleteGroup(groupId) {
@@ -1405,15 +1655,30 @@
       });
     });
 
-    dom.scanGroupSelect.addEventListener('change', (e) => {
+    const onGroupChange = (e) => {
       state.activeGroupId = e.target.value;
+      renderGroupSelector();
       renderAttendanceTable();
-    });
+    };
 
-    dom.scanDateInput.addEventListener('change', (e) => {
+    const onDateChange = (e) => {
       state.activeDate = e.target.value || getTodayISO();
+      dom.scanDateInput.value = state.activeDate;
+      if (dom.reportsDateInput) dom.reportsDateInput.value = state.activeDate;
       renderAttendanceTable();
-    });
+    };
+
+    dom.scanGroupSelect.addEventListener('change', onGroupChange);
+    dom.scanDateInput.addEventListener('change', onDateChange);
+    if (dom.reportsGroupSelect) dom.reportsGroupSelect.addEventListener('change', onGroupChange);
+    if (dom.reportsDateInput) dom.reportsDateInput.addEventListener('change', onDateChange);
+
+    if (dom.reportsSearchInput) {
+      dom.reportsSearchInput.addEventListener('input', (e) => {
+        state.searchQuery = e.target.value || '';
+        renderAttendanceTable();
+      });
+    }
 
     dom.btnToggleCamera.addEventListener('click', () => {
       if (state.cameraActive) {
@@ -1442,6 +1707,15 @@
     dom.namesModal.addEventListener('click', (e) => {
       if (e.target === dom.namesModal) closeNamesModal();
     });
+
+    if (dom.btnCloseAddStudent) dom.btnCloseAddStudent.addEventListener('click', closeAddStudentModal);
+    if (dom.btnAddStudentPdf) dom.btnAddStudentPdf.addEventListener('click', () => confirmAddStudent(true));
+    if (dom.btnAddStudentOnly) dom.btnAddStudentOnly.addEventListener('click', () => confirmAddStudent(false));
+    if (dom.addStudentModal) {
+      dom.addStudentModal.addEventListener('click', (e) => {
+        if (e.target === dom.addStudentModal) closeAddStudentModal();
+      });
+    }
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && state.cameraActive) {
@@ -1540,6 +1814,7 @@
     loadTheme();
     await loadState();
     dom.scanDateInput.value = state.activeDate;
+    if (dom.reportsDateInput) dom.reportsDateInput.value = state.activeDate;
     dom.exportRangeStart.value = getMonthStartISO();
     dom.exportRangeEnd.value = state.activeDate;
     renderGroupSelector();

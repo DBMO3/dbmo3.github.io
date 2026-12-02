@@ -3,7 +3,7 @@
  * Network-First with cache fallback for app shell; Cache-First for vendor libraries & icons.
  */
 
-const CACHE_NAME = 'aulaqr-v1.0.10-prod';
+const CACHE_NAME = 'aulaqr-v1.1.4-prod';
 
 const PRECACHE_ASSETS = [
   './',
