@@ -178,6 +178,16 @@
     return { newNum, group };
   }
 
+  /**
+   * Neutralizes spreadsheet formula injection (CSV/Excel Injection) on untrusted strings.
+   * @param {string} value
+   * @returns {string}
+   */
+  function sanitizeExcelText(value) {
+    const str = String(value ?? '');
+    return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  }
+
   // Export pure helpers when loaded in Node.js for unit tests
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
@@ -188,7 +198,8 @@
       getStudentLabel,
       getDateRangeList,
       detectInstallPlatform,
-      addStudentToGroupObj
+      addStudentToGroupObj,
+      sanitizeExcelText
     };
   }
 
@@ -1001,8 +1012,8 @@
       if (row.label.length > maxNameLen) maxNameLen = row.label.length;
       aoa.push([
         row.num,
-        row.label,
-        `${group.name}-${row.num}`,
+        sanitizeExcelText(row.label),
+        sanitizeExcelText(`${group.name}-${row.num}`),
         row.present ? 'Asistió' : 'Falta',
         row.present ? row.time : '—'
       ]);
@@ -1037,7 +1048,7 @@
     ];
 
     const summaryData = [
-      { 'Concepto': 'Grupo', 'Valor': group.name },
+      { 'Concepto': 'Grupo', 'Valor': sanitizeExcelText(group.name) },
       { 'Concepto': 'Fecha', 'Valor': state.activeDate },
       { 'Concepto': 'Total de alumnos', 'Valor': rows.length },
       { 'Concepto': 'Asistieron', 'Valor': presentCount },
@@ -1118,7 +1129,7 @@
 
       aoa.push([
         num,
-        label,
+        sanitizeExcelText(label),
         ...dateValues,
         { f: `COUNTIF(${dateRangeRef},"Asistió")` },
         { f: `COUNTIF(${dateRangeRef},"Falta")` },

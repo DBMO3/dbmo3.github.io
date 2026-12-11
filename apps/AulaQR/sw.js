@@ -5,7 +5,7 @@
  * - Uses { ignoreSearch: true } for GitHub Pages & PWA query-string resilience.
  */
 
-const CACHE_NAME = 'aulaqr-v1.1.5-prod';
+const CACHE_NAME = 'aulaqr-v1.1.6-prod';
 
 const PRECACHE_ASSETS = [
   './',
