@@ -1,9 +1,11 @@
 /**
- * Service Worker for AulaQR v1.0.0 (100% Offline-First).
- * Network-First with cache fallback for app shell; Cache-First for vendor libraries & icons.
+ * Service Worker for AulaQR v1.1.5 (100% Offline-First).
+ * - Cache-First for static vendor libraries & icons.
+ * - Stale-While-Revalidate for app shell (instant offline load + background updates when online).
+ * - Uses { ignoreSearch: true } for GitHub Pages & PWA query-string resilience.
  */
 
-const CACHE_NAME = 'aulaqr-v1.1.4-prod';
+const CACHE_NAME = 'aulaqr-v1.1.5-prod';
 
 const PRECACHE_ASSETS = [
   './',
@@ -51,11 +53,12 @@ self.addEventListener('fetch', (event) => {
     url.pathname.includes('/vendor/') || url.pathname.includes('/icons/');
 
   if (isStaticAsset) {
+    // Cache-First for heavy vendor libraries and icons
     event.respondWith(
-      caches.match(request).then((cached) => {
+      caches.match(request, { ignoreSearch: true }).then((cached) => {
         if (cached) return cached;
         return fetch(request).then((response) => {
-          if (response && response.status === 200 && response.type === 'basic') {
+          if (response && response.status === 200 && !response.redirected) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
           }
@@ -66,23 +69,35 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Stale-While-Revalidate for HTML, CSS, JS, and manifest:
+  // Serves instantly from cache (works 100% offline and on spotty Wi-Fi)
+  // while refreshing the cache in the background when online.
   event.respondWith(
-    fetch(request)
-      .then((response) => {
-        if (response && response.status === 200 && response.type === 'basic') {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-        }
-        return response;
-      })
-      .catch(() =>
-        caches.match(request).then((cached) => {
-          if (cached) return cached;
-          if (request.mode === 'navigate') {
-            return caches.match('./index.html');
+    caches.match(request, { ignoreSearch: true }).then((cached) => {
+      const networkFetch = fetch(request)
+        .then((response) => {
+          if (response && response.status === 200 && !response.redirected) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
           }
-          return new Response('', { status: 503, statusText: 'Offline' });
+          return response;
         })
-      )
+        .catch(() => null);
+
+      if (cached) {
+        event.waitUntil(networkFetch);
+        return cached;
+      }
+
+      return networkFetch.then((response) => {
+        if (response) return response;
+        if (request.mode === 'navigate') {
+          return caches.match('./index.html', { ignoreSearch: true }).then(
+            (fallback) => fallback || caches.match('./', { ignoreSearch: true })
+          );
+        }
+        return new Response('', { status: 503, statusText: 'Offline' });
+      });
+    })
   );
 });

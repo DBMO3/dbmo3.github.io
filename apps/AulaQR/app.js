@@ -448,12 +448,16 @@
   }
 
   function registerServiceWorker() {
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').catch((err) => {
-          console.warn('No se pudo registrar el Service Worker:', err);
-        });
+    if (!('serviceWorker' in navigator)) return;
+    const register = () => {
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err) => {
+        console.warn('No se pudo registrar el Service Worker:', err);
       });
+    };
+    if (document.readyState === 'complete') {
+      register();
+    } else {
+      window.addEventListener('load', register, { once: true });
     }
   }
 
@@ -1811,6 +1815,7 @@
   }
 
   async function init() {
+    registerServiceWorker();
     loadTheme();
     await loadState();
     dom.scanDateInput.value = state.activeDate;
@@ -1823,7 +1828,6 @@
     renderSettingsInfo();
     bindEvents();
     initInstallPrompt();
-    registerServiceWorker();
   }
 
   init();
